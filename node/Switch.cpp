@@ -1077,7 +1077,7 @@ void Switch::setNetworkRelays(uint64_t nwid, const NetworkConfig* config)
 	}
 }
 
-SharedPtr<Path> Switch::_networkRelayPath(uint64_t nwid, const Address& destination, int64_t now, int32_t flowId)
+SharedPtr<Path> Switch::_networkRelayPath(void* tPtr, uint64_t nwid, const SharedPtr<Peer>& destination, int64_t now, int32_t flowId)
 {
 	std::shared_ptr<const std::vector<Address> > relays;
 	{
@@ -1088,14 +1088,15 @@ SharedPtr<Path> Switch::_networkRelayPath(uint64_t nwid, const Address& destinat
 		}
 		relays = it->second;
 	}
+	bool probed = false;
 	for (const Address& addr : *relays) {
-		if (addr == destination || addr == RR->identity.address()) {
+		if (addr == destination->address() || addr == RR->identity.address()) {
 			continue;
 		}
 		const SharedPtr<Peer> relay(RR->topology->getPeerNoCache(addr));
 		if (relay) {
 			const SharedPtr<Path> path(relay->getAppropriatePath(now, false, flowId));
-			if (path) {
+			if (path && destination->_confirmedRelay(tPtr, path, now, probed)) {
 				return path;
 			}
 		}
@@ -1127,7 +1128,7 @@ bool Switch::_trySend(void* tPtr, Packet& packet, bool encrypt, const uint64_t n
 			if (! viaPath) {
 				peer->tryMemorizedPath(tPtr, now);	 // periodically attempt memorized or statically defined paths, if any are known
 				if (nwid && (packet.verb() == Packet::VERB_FRAME || packet.verb() == Packet::VERB_EXT_FRAME)) {
-					viaPath = _networkRelayPath(nwid, destination, now, flowId);
+					viaPath = _networkRelayPath(tPtr, nwid, peer, now, flowId);
 				}
 			}
 			if (! viaPath) {

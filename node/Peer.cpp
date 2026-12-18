@@ -21,6 +21,8 @@
 #include "Trace.hpp"
 #include "Utils.hpp"
 
+#include <memory>
+
 namespace ZeroTier {
 
 static unsigned char s_freeRandomByteCounter = 0;
@@ -100,6 +102,17 @@ void Peer::received(
 	_incoming_packet++;
 #endif
 	recordIncomingPacket(path, packetId, payloadLength, verb, flowId, now);
+
+	if ((hops == 1) && (verb == Packet::VERB_OK) && (inReVerb == Packet::VERB_ECHO) && inRePacketId) {
+		Mutex::Lock _l(_paths_m);
+		for (auto& check : _relayChecks) {
+			if ((check.path == path) && (check.packetId == inRePacketId)) {
+				check.confirmed = check.sent;
+				check.packetId = 0;
+				break;
+			}
+		}
+	}
 
 	if (trustEstablished) {
 		_lastTrustEstablishedPacketReceived = now;
@@ -289,6 +302,52 @@ SharedPtr<Path> Peer::getAppropriatePath(int64_t now, bool includeExpired, int32
 		return _paths[bestPath].p;
 	}
 	return SharedPtr<Path>();
+}
+
+bool Peer::_confirmedRelay(void* tPtr, const SharedPtr<Path>& path, int64_t now, bool& probed)
+{
+	// Only actual demand triggers probes. Use the ordinary route while the first
+	// ECHO is outstanding. Allow one heartbeat for a renewal to come back.
+	std::unique_ptr<Packet> echo;
+	bool confirmed = false;
+	{
+		Mutex::Lock _l(_paths_m);
+		auto i = _relayChecks.begin();
+		while (i != _relayChecks.end()) {
+			if ((now < i->sent) || ((now - i->sent) >= 2 * ZT_PATH_HEARTBEAT_PERIOD)) {
+				i = _relayChecks.erase(i);
+			}
+			else if (i->path == path) {
+				confirmed = i->confirmed && ((now - i->confirmed) < 2 * ZT_PATH_HEARTBEAT_PERIOD);
+				if ((now - i->sent) < ZT_PATH_HEARTBEAT_PERIOD) {
+					return confirmed;
+				}
+				break;
+			}
+			else {
+				++i;
+			}
+		}
+		if (probed) {
+			return confirmed;
+		}
+		if (i == _relayChecks.end()) {
+			if (_relayChecks.size() >= ZT_MAX_PEER_NETWORK_PATHS) {
+				return false;
+			}
+			_relayChecks.push_back({ path, 0, 0, 0 });
+			i = _relayChecks.end() - 1;
+		}
+		echo.reset(new Packet(address(), RR->identity.address(), Packet::VERB_ECHO));
+		echo->armor(_key, true, false, aesKeysIfSupported(), _id);
+		i->sent = now;
+		i->packetId = echo->packetId();
+	}
+	probed = true;
+	Metrics::pkt_echo_out++;
+	RR->node->expectReplyTo(echo->packetId());
+	path->send(RR, tPtr, echo->data(), echo->size(), now);
+	return confirmed;
 }
 
 void Peer::introduce(void* const tPtr, const int64_t now, const SharedPtr<Peer>& other) const

@@ -201,7 +201,7 @@ class Switch {
 	void setNetworkRelays(uint64_t nwid, const NetworkConfig* config);
 
   private:
-	SharedPtr<Path> _networkRelayPath(uint64_t nwid, const Address& destination, int64_t now, int32_t flowId);
+	SharedPtr<Path> _networkRelayPath(void* tPtr, uint64_t nwid, const SharedPtr<Peer>& destination, int64_t now, int32_t flowId);
 	bool _shouldUnite(const int64_t now, const Address& source, const Address& destination);
 	bool _trySend(void* tPtr, Packet& packet, bool encrypt, const uint64_t nwid, const int32_t flowId /* = ZT_QOS_NO_FLOW*/);
 	void _sendViaSpecificPath(void* tPtr, SharedPtr<Peer> peer, SharedPtr<Path> viaPath, uint16_t userSpecifiedMtu, int64_t now, Packet& packet, bool encrypt, int32_t flowId);

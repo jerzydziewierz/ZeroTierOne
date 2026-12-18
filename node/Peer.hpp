@@ -665,6 +665,16 @@ class Peer {
 	}
 
   private:
+	// Confirm the destination through the relay, independently of the path to the relay itself.
+	bool _confirmedRelay(void* tPtr, const SharedPtr<Path>& path, int64_t now, bool& probed);
+	struct _RelayCheck {
+		SharedPtr<Path> path;
+		int64_t sent;
+		int64_t confirmed;
+		uint64_t packetId;
+	};
+	std::vector<_RelayCheck> _relayChecks;   // guarded by _paths_m
+
 	struct _PeerPath {
 		_PeerPath() : lr(0), p(), priority(1)
 		{
