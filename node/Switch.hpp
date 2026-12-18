@@ -22,6 +22,7 @@
 
 #include <list>
 #include <map>
+#include <memory>
 #include <vector>
 
 /* Ethernet frame types that might be relevant to us */
@@ -197,7 +198,10 @@ class Switch {
 	 */
 	unsigned long doTimerTasks(void* tPtr, int64_t now);
 
+	void setNetworkRelays(uint64_t nwid, const NetworkConfig* config);
+
   private:
+	SharedPtr<Path> _networkRelayPath(uint64_t nwid, const Address& destination, int64_t now, int32_t flowId);
 	bool _shouldUnite(const int64_t now, const Address& source, const Address& destination);
 	bool _trySend(void* tPtr, Packet& packet, bool encrypt, const uint64_t nwid, const int32_t flowId /* = ZT_QOS_NO_FLOW*/);
 	void _sendViaSpecificPath(void* tPtr, SharedPtr<Peer> peer, SharedPtr<Path> viaPath, uint16_t userSpecifiedMtu, int64_t now, Packet& packet, bool encrypt, int32_t flowId);
@@ -321,6 +325,10 @@ class Switch {
 		std::vector<ManagedQueue*> inactiveQueues;
 	};
 	std::map<uint64_t, NetworkQoSControlBlock*> _netQueueControlBlock;
+
+	// Filters can send with the network lock held. Snapshot relay addresses without re-entering Network.
+	std::map<uint64_t, std::shared_ptr<const std::vector<Address> > > _networkRelays;
+	Mutex _networkRelays_m;
 };
 
 }	// namespace ZeroTier

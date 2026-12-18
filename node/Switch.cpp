@@ -986,7 +986,7 @@ unsigned long Switch::doTimerTasks(void* tPtr, int64_t now)
 		Mutex::Lock _l(_txQueue_m);
 
 		for (std::list<TXQueueEntry>::iterator txi(_txQueue.begin()); txi != _txQueue.end();) {
-			if (_trySend(tPtr, txi->packet, txi->encrypt, 0, txi->flowId)) {
+			if (_trySend(tPtr, txi->packet, txi->encrypt, txi->nwid, txi->flowId)) {
 				_txQueue.erase(txi++);
 			}
 			else if ((now - txi->creationTime) > ZT_TRANSMIT_QUEUE_TIMEOUT) {
@@ -1058,6 +1058,51 @@ bool Switch::_shouldUnite(const int64_t now, const Address& source, const Addres
 	return false;
 }
 
+void Switch::setNetworkRelays(uint64_t nwid, const NetworkConfig* config)
+{
+	std::vector<Address> relays;
+	if (config) {
+		for (unsigned int i = 0; i < config->specialistCount; ++i) {
+			if (config->specialists[i] & ZT_NETWORKCONFIG_SPECIALIST_TYPE_NETWORK_RELAY) {
+				relays.push_back(Address(config->specialists[i]));
+			}
+		}
+	}
+	Mutex::Lock _l(_networkRelays_m);
+	if (relays.empty()) {
+		_networkRelays.erase(nwid);
+	}
+	else {
+		_networkRelays[nwid] = std::make_shared<const std::vector<Address> >(std::move(relays));
+	}
+}
+
+SharedPtr<Path> Switch::_networkRelayPath(uint64_t nwid, const Address& destination, int64_t now, int32_t flowId)
+{
+	std::shared_ptr<const std::vector<Address> > relays;
+	{
+		Mutex::Lock _l(_networkRelays_m);
+		const auto it = _networkRelays.find(nwid);
+		if (it == _networkRelays.end()) {
+			return SharedPtr<Path>();
+		}
+		relays = it->second;
+	}
+	for (const Address& addr : *relays) {
+		if (addr == destination || addr == RR->identity.address()) {
+			continue;
+		}
+		const SharedPtr<Peer> relay(RR->topology->getPeerNoCache(addr));
+		if (relay) {
+			const SharedPtr<Path> path(relay->getAppropriatePath(now, false, flowId));
+			if (path) {
+				return path;
+			}
+		}
+	}
+	return SharedPtr<Path>();
+}
+
 bool Switch::_trySend(void* tPtr, Packet& packet, bool encrypt, const uint64_t nwid, const int32_t flowId)
 {
 	SharedPtr<Path> viaPath;
@@ -1081,6 +1126,11 @@ bool Switch::_trySend(void* tPtr, Packet& packet, bool encrypt, const uint64_t n
 			viaPath = peer->getAppropriatePath(now, false, flowId);
 			if (! viaPath) {
 				peer->tryMemorizedPath(tPtr, now);	 // periodically attempt memorized or statically defined paths, if any are known
+				if (nwid && (packet.verb() == Packet::VERB_FRAME || packet.verb() == Packet::VERB_EXT_FRAME)) {
+					viaPath = _networkRelayPath(nwid, destination, now, flowId);
+				}
+			}
+			if (! viaPath) {
 				const SharedPtr<Peer> relay(RR->topology->getUpstreamPeer(nwid));
 				if ((! relay) || (! (viaPath = relay->getAppropriatePath(now, false, flowId)))) {
 					if (! (viaPath = peer->getAppropriatePath(now, true, flowId))) {

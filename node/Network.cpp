@@ -1221,17 +1221,10 @@ uint64_t Network::handleConfigChunk(void* tPtr, const uint64_t packetId, const A
 
 int Network::setConfiguration(void* tPtr, const NetworkConfig& nconf, bool saveToDisk)
 {
-	if (_destroyed) {
-		return 0;
-	}
-
 	// _lock is NOT locked when this is called
 	try {
 		if ((nconf.issuedTo != RR->identity.address()) || (nconf.networkId != _id)) {
 			return 0;	// invalid config that is not for us or not for this network
-		}
-		if (_config == nconf) {
-			return 1;	// OK config, but duplicate of what we already have
 		}
 
 		ZT_VirtualNetworkConfig ctmp;
@@ -1239,6 +1232,13 @@ int Network::setConfiguration(void* tPtr, const NetworkConfig& nconf, bool saveT
 		{	// do things that require lock here, but unlock before calling callbacks
 			Mutex::Lock _l(_lock);
 
+			if (_destroyed) {
+				return 0;
+			}
+			if (_config == nconf) {
+				return 1;	// OK config, but duplicate of what we already have
+			}
+			RR->sw->setNetworkRelays(_id, &nconf);
 			_config = nconf;
 			_lastConfigUpdate = RR->node->now();
 			_netconfFailure = NETCONF_FAILURE_NONE;
@@ -1628,6 +1628,7 @@ void Network::destroy()
 {
 	Mutex::Lock _l(_lock);
 	_destroyed = true;
+	RR->sw->setNetworkRelays(_id, nullptr);
 }
 
 ZT_VirtualNetworkStatus Network::_status() const
