@@ -74,6 +74,14 @@ An example `local.conf`:
 }
 ```
 
+### Network relay preference
+
+On a network managed by the embedded controller, POST `{"relays":["0123456789"]}` to `/controller/network/<network ID>`, replacing the example with the node ID of a reachable relay. Use `{"relays":[]}` to withdraw the preference. This setting belongs to the controller's network configuration. It does not grant forwarding permission or require clients to orbit a moon.
+
+Clients that support this preference still try direct delivery first. For indirect unicast frames, the sender tries designated relays in the order received. It sends an encrypted ECHO to the destination through a candidate and keeps using normal fallback until a matching reply returns through that path or another recent path known for the same relay. A reply through an unrelated root does not confirm the relay. Each direction is independent. Older clients continue to choose their own routes.
+
+While traffic continues, the sender renews confirmation after one path heartbeat interval and stops preferring the path after two intervals without fresh confirmation. A broken route can still lose traffic during that window. Public roots may carry data during discovery or fallback. Do not use this preference to enforce a traffic restriction.
+
 ### Network Virtualization Service API
 
 The JSON API supports GET, POST/PUT, and DELETE. PUT is treated as a synonym for POST. Other methods including HEAD are not supported.

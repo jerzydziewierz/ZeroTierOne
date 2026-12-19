@@ -24,6 +24,8 @@
 #include "node/RuntimeEnvironment.hpp"
 #include "node/SHA512.hpp"
 #include "node/Salsa20.hpp"
+#include "node/Switch.hpp"
+#include "node/Topology.hpp"
 #include "node/Utils.hpp"
 #include "osdep/OSUtils.hpp"
 #include "osdep/Phy.hpp"
@@ -31,6 +33,7 @@
 #include "osdep/Thread.hpp"
 
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1610,6 +1613,129 @@ static int testPhy()
 	return 0;
 }
 
+// Exchange real packets in memory. The sender knows a root and a network relay.
+// Only the root may carry frames until the destination answers through the relay.
+static int testNetworkRelay()
+{
+	struct Endpoint {
+		struct Datagram {
+			InetAddress to;
+			std::vector<unsigned char> data;
+		};
+		std::vector<Datagram> wire;
+		InetAddress ip;
+		std::unique_ptr<Node> node;
+
+		Endpoint(unsigned int n) : ip(htonl(0x0a000000U + n), 9993)
+		{
+			ZT_Node_Config config{};
+			ZT_Node_Callbacks cb{};
+			cb.stateGetFunction = [](auto...) { return -1; };
+			cb.statePutFunction = [](auto...) {};
+			cb.eventCallback = [](auto...) {};
+			cb.virtualNetworkConfigFunction = [](auto...) { return 0; };
+			cb.virtualNetworkFrameFunction = [](auto...) {};
+			cb.wirePacketSendFunction = [](ZT_Node*, void* user, void*, int64_t, const sockaddr_storage* to, const void* data, unsigned int len, unsigned int) {
+				const auto p = static_cast<const unsigned char*>(data);
+				static_cast<Endpoint*>(user)->wire.push_back({ InetAddress(to), { p, p + len } });
+				return 0;
+			};
+			node.reset(new Node(this, nullptr, &config, &cb, 1000000000));
+		}
+
+		Address id() const
+		{
+			return node->RR->identity.address();
+		}
+
+		void learn(Endpoint& other, bool direct)
+		{
+			auto rr = node->RR;
+			auto peer = rr->topology->addPeer(nullptr, new Peer(rr, rr->identity, other.node->RR->identity));
+			if (direct) {
+				auto path = rr->topology->getPath(1, other.ip);
+				path->received(node->now());
+				path->updateLatency(5, node->now());
+				peer->received(nullptr, path, 0, 1, 0, Packet::VERB_OK, 0, Packet::VERB_NOP, true, 0, ZT_QOS_NO_FLOW);
+			}
+		}
+
+		bool deliver(Endpoint& next, unsigned int len, const InetAddress* from = nullptr, int64_t localSocket = 1)
+		{
+			for (const auto& d : wire) {
+				if (d.to == next.ip && d.data.size() == len) {
+					next.node->RR->sw->onRemotePacket(nullptr, localSocket, from ? *from : ip, d.data.data(), len);
+					return true;
+				}
+			}
+			return false;
+		}
+	};
+	Endpoint a(1), b(2), root(3), relay(4);
+	const uint64_t nwid = 0x1234567890000001ULL;
+	const auto key = ECC::generate();
+	World::Root upstream;
+	upstream.identity = root.node->RR->identity;
+	upstream.stableEndpoints.push_back(root.ip);
+	a.node->RR->topology->addWorld(nullptr, World::make(World::TYPE_MOON, root.id().toInt(), a.node->now(), key.pub, { upstream }, key), true);
+	a.learn(root, true);
+	a.learn(relay, true);
+	a.learn(b, false);
+	b.learn(a, false);
+	relay.learn(a, true);
+	relay.learn(b, true);
+
+	a.node->join(nwid, nullptr, nullptr);
+	auto config = std::make_unique<NetworkConfig>();
+	config->networkId = nwid;
+	config->issuedTo = a.id();
+	config->type = ZT_NETWORK_TYPE_PUBLIC;
+	config->addSpecialist(relay.id(), ZT_NETWORKCONFIG_SPECIALIST_TYPE_NETWORK_RELAY);
+	a.node->network(nwid)->setConfiguration(nullptr, *config, false);
+
+	auto via = [&](Endpoint& expected) {
+		a.wire.clear();
+		Packet frame(b.id(), a.id(), Packet::VERB_FRAME);
+		frame.append(nwid);
+		frame.append((uint16_t)0x0800);
+		unsigned char payload[64] = {};
+		frame.append(payload, sizeof(payload));
+		a.node->RR->sw->send(nullptr, frame, true, nwid, ZT_QOS_NO_FLOW);
+		unsigned int count = 0;
+		for (const auto& d : a.wire) {
+			if (d.data.size() == frame.size()) {
+				if (d.to != expected.ip) {
+					return false;
+				}
+				++count;
+			}
+		}
+		return count == 1;
+	};
+	const unsigned int echo = ZT_PROTO_MIN_PACKET_LENGTH;
+	const unsigned int reply = echo + 9;
+	bool ok = via(root) && a.deliver(relay, echo) && relay.deliver(b, echo) && b.deliver(relay, reply);
+	// A valid answer arriving from another root cannot promote this relay.
+	ok = ok && relay.deliver(a, reply, &root.ip) && via(root) && a.wire.size() == 1;
+	InetAddress alternateRelayPort(relay.ip);
+	alternateRelayPort.setPort(9994);
+	const auto alternatePath = a.node->RR->topology->getPath(2, alternateRelayPort);
+	alternatePath->received(a.node->now());
+	alternatePath->updateLatency(80, a.node->now());
+	const auto relayPeer = a.node->RR->topology->getPeerNoCache(relay.id());
+	relayPeer->received(nullptr, alternatePath, 0, 2, 0, Packet::VERB_OK, 0, Packet::VERB_NOP, true, 0, ZT_QOS_NO_FLOW);
+	ok = ok && relay.deliver(a, reply, &alternateRelayPort, 2) && via(relay);
+	// Lose the renewal. Replaying the old answer must not keep the relay alive.
+	a.node->_now += ZT_PATH_HEARTBEAT_PERIOD;
+	ok = ok && via(relay) && a.wire.size() == 2 && relay.deliver(a, reply);
+	a.node->_now += ZT_PATH_HEARTBEAT_PERIOD;
+	ok = ok && via(root);
+	a.learn(b, true);
+	ok = ok && via(b);
+	std::cout << "[network relay] " << (ok ? "PASS" : "FAIL") << std::endl;
+	return ok ? 0 : 1;
+}
+
 #ifdef __WINDOWS__
 int __cdecl _tmain(int argc, _TCHAR* argv[])
 #else
@@ -1671,6 +1797,7 @@ int main(int argc, char** argv)
 	r |= testOther();
 	r |= testCrypto();
 	r |= testPacket();
+	r |= testNetworkRelay();
 	r |= testIdentity();
 	r |= testCertificate();
 	r |= testPhy();
