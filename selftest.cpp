@@ -1660,11 +1660,11 @@ static int testNetworkRelay()
 			}
 		}
 
-		bool deliver(Endpoint& next, unsigned int len, const InetAddress* from = nullptr)
+		bool deliver(Endpoint& next, unsigned int len, const InetAddress* from = nullptr, int64_t localSocket = 1)
 		{
 			for (const auto& d : wire) {
 				if (d.to == next.ip && d.data.size() == len) {
-					next.node->RR->sw->onRemotePacket(nullptr, 1, from ? *from : ip, d.data.data(), len);
+					next.node->RR->sw->onRemotePacket(nullptr, localSocket, from ? *from : ip, d.data.data(), len);
 					return true;
 				}
 			}
@@ -1717,7 +1717,14 @@ static int testNetworkRelay()
 	bool ok = via(root) && a.deliver(relay, echo) && relay.deliver(b, echo) && b.deliver(relay, reply);
 	// A valid answer arriving from another root cannot promote this relay.
 	ok = ok && relay.deliver(a, reply, &root.ip) && via(root) && a.wire.size() == 1;
-	ok = ok && relay.deliver(a, reply) && via(relay);
+	InetAddress alternateRelayPort(relay.ip);
+	alternateRelayPort.setPort(9994);
+	const auto alternatePath = a.node->RR->topology->getPath(2, alternateRelayPort);
+	alternatePath->received(a.node->now());
+	alternatePath->updateLatency(80, a.node->now());
+	const auto relayPeer = a.node->RR->topology->getPeerNoCache(relay.id());
+	relayPeer->received(nullptr, alternatePath, 0, 2, 0, Packet::VERB_OK, 0, Packet::VERB_NOP, true, 0, ZT_QOS_NO_FLOW);
+	ok = ok && relay.deliver(a, reply, &alternateRelayPort, 2) && via(relay);
 	// Lose the renewal. Replaying the old answer must not keep the relay alive.
 	a.node->_now += ZT_PATH_HEARTBEAT_PERIOD;
 	ok = ok && via(relay) && a.wire.size() == 2 && relay.deliver(a, reply);

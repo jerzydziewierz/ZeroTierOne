@@ -1096,7 +1096,7 @@ SharedPtr<Path> Switch::_networkRelayPath(void* tPtr, uint64_t nwid, const Share
 		const SharedPtr<Peer> relay(RR->topology->getPeerNoCache(addr));
 		if (relay) {
 			const SharedPtr<Path> path(relay->getAppropriatePath(now, false, flowId));
-			if (path && destination->_confirmedRelay(tPtr, path, now, probed)) {
+			if (path && destination->_confirmedRelay(tPtr, addr, path, now, probed)) {
 				return path;
 			}
 		}
